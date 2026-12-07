@@ -1,5 +1,7 @@
 "use client";
 
+import { jsPDF } from "jspdf";
+import { autoTable } from "jspdf-autotable";
 import Image from "next/image";
 import Link from "next/link";
 import { useParams } from "next/navigation";
@@ -130,6 +132,7 @@ export default function LieferscheinPdfPage() {
 
   const [laedt, setLaedt] = useState(true);
   const [fehler, setFehler] = useState("");
+  const [pdfFehler, setPdfFehler] = useState("");
 
   useEffect(() => {
     let istAktiv = true;
@@ -297,6 +300,135 @@ export default function LieferscheinPdfPage() {
       ].filter(Boolean)
     : [];
 
+  function pdfErstellen(schein: DatenbankLieferschein) {
+    const pdf = new jsPDF({ format: "a4", compress: true });
+    const titel = `Lieferschein ${schein.nummer}`;
+    pdf.setProperties({ title: titel, creator: "Washly" });
+    pdf.setFontSize(19);
+    pdf.text("Washly", 14, 17);
+
+    const belegDaten = [
+      ["Belegnummer", schein.nummer],
+      ["Annahmestelle", annahmestellenNameErmitteln(schein.annahmestellen)],
+      ["Fertiggestellt", datumFormatieren(schein.fertiggestellt_am ?? schein.erstellt_am)],
+      ["Status", statusFormatieren(schein.status)],
+    ];
+
+    if (schein.einmalige_firma) {
+      belegDaten.push([
+        "Firma / Empfänger",
+        [
+          schein.einmalige_firma,
+          schein.einmaliger_ansprechpartner,
+          ...firmenAdresse,
+          schein.einmalige_telefon,
+          schein.einmalige_email,
+        ].filter(Boolean).join("\n"),
+      ]);
+    }
+
+    autoTable(pdf, {
+      startY: 23,
+      head: [["Lieferschein", ""]],
+      body: belegDaten,
+      styles: { overflow: "linebreak" },
+      columnStyles: { 0: { cellWidth: 42, fontStyle: "bold" } },
+    });
+
+    const geldImPdf = (betrag: number) =>
+      geldFormatieren(betrag).replace(/\s/g, " ");
+
+    const zeilen = sammelscheine.flatMap((sammelschein) => {
+      const positionen = sammelschein.sammelschein_positionen ?? [];
+      if (positionen.length === 0) {
+        return [[sammelschein.nummer, "Keine Positionen", "", "",
+          geldImPdf(zahlUmwandeln(sammelschein.preis))]];
+      }
+
+      return positionen.map((position, index) => {
+        const preis = position.einzelpreis === null
+          ? null
+          : zahlUmwandeln(position.einzelpreis);
+        const summe = preis !== null
+          ? geldImPdf(preis * position.menge)
+          : index === positionen.length - 1
+            ? geldImPdf(zahlUmwandeln(sammelschein.preis))
+            : "—";
+
+        return [
+          index === 0 ? sammelschein.nummer : "",
+          position.artikel,
+          String(position.menge),
+          preis === null ? "—" : geldImPdf(preis),
+          summe,
+        ];
+      });
+    });
+
+    autoTable(pdf, {
+      head: [["Sammelschein", "Artikel", "Menge", "Stückpreis", "Summe"]],
+      body: zeilen,
+      foot: [[
+        { content: `${sammelscheine.length} Sammelscheine · ${gesamtTeile} Teile`, colSpan: 3 },
+        "Gesamt",
+        geldImPdf(gesamtBetrag),
+      ]],
+      showFoot: "lastPage",
+      rowPageBreak: "avoid",
+      styles: { overflow: "linebreak" },
+      columnStyles: {
+        2: { halign: "right" },
+        3: { halign: "right" },
+        4: { halign: "right" },
+      },
+    });
+
+    const dateiname = titel.replace(/[<>:"/\\|?*]/g, "-") + ".pdf";
+    return new File([pdf.output("blob")], dateiname, { type: "application/pdf" });
+  }
+
+  function pdfBereitstellen(datei: File, herunterladen: boolean) {
+    const url = URL.createObjectURL(datei);
+    const link = document.createElement("a");
+    link.href = url;
+
+    if (herunterladen) {
+      link.download = datei.name;
+    } else {
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+    }
+
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 120_000);
+  }
+
+  async function pdfAktion(aktion: "oeffnen" | "teilen") {
+    if (!lieferschein || laedt || fehler) return;
+    setPdfFehler("");
+
+    try {
+      const datei = pdfErstellen(lieferschein);
+      if (aktion === "oeffnen") {
+        pdfBereitstellen(datei, false);
+        return;
+      }
+
+      const freigabe = { files: [datei] };
+      if (navigator.share && navigator.canShare?.(freigabe)) {
+        await navigator.share(freigabe);
+      } else {
+        pdfBereitstellen(datei, true);
+        setPdfFehler("Die PDF wurde zum Download bereitgestellt. Du kannst sie aus deinen Downloads teilen.");
+      }
+    } catch (ursache) {
+      if (ursache instanceof DOMException && ursache.name === "AbortError") return;
+      setPdfFehler("Die PDF-Aktion konnte nicht ausgeführt werden. Versuche es über „PDF öffnen“ erneut.");
+    }
+  }
+
   return (
     <ZugriffsSchutz
       berechtigung="lieferscheine_anzeigen"
@@ -328,13 +460,28 @@ export default function LieferscheinPdfPage() {
               </Link>
 
               {!laedt && !fehler && lieferschein && (
-                <div>
+                <>
                   <DruckButton />
-                  <p className="mt-2 text-sm text-slate-600">
-                    Öffnet sich auf dem iPhone kein Druckdialog? Öffne diese
-                    Seite in Safari und tippe auf „Teilen“ und dann auf „Drucken“.
-                  </p>
-                </div>
+                  <button
+                    type="button"
+                    onClick={() => void pdfAktion("oeffnen")}
+                    className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 font-bold text-blue-800"
+                  >
+                    PDF öffnen
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void pdfAktion("teilen")}
+                    className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 font-bold text-blue-800"
+                  >
+                    PDF teilen
+                  </button>
+                  {pdfFehler && (
+                    <p role="status" className="w-full text-sm text-slate-700">
+                      {pdfFehler}
+                    </p>
+                  )}
+                </>
               )}
             </div>
           </div>
