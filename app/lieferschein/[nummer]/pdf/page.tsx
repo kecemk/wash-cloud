@@ -327,7 +327,15 @@ export default function LieferscheinPdfPage() {
                 App-Ansicht
               </Link>
 
-              <DruckButton />
+              {!laedt && !fehler && lieferschein && (
+                <div>
+                  <DruckButton />
+                  <p className="mt-2 text-sm text-slate-600">
+                    Öffnet sich auf dem iPhone kein Druckdialog? Öffne diese
+                    Seite in Safari und tippe auf „Teilen“ und dann auf „Drucken“.
+                  </p>
+                </div>
+              )}
             </div>
           </div>
         </header>
