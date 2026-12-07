@@ -1,7 +1,5 @@
 "use client";
 
-import { jsPDF } from "jspdf";
-import { autoTable } from "jspdf-autotable";
 import Image from "next/image";
 import Link from "next/link";
 import { useParams } from "next/navigation";
@@ -11,47 +9,7 @@ import DruckButton from "../../../components/DruckButton";
 import ZugriffsSchutz from "../../../components/ZugriffsSchutz";
 import { useBenutzer } from "../../../context/BenutzerContext";
 import { supabase } from "../../../lib/supabase";
-
-type DatenbankPosition = {
-  id: number;
-  artikel: string;
-  menge: number;
-  einzelpreis: number | string | null;
-};
-
-type DatenbankSammelschein = {
-  id: number;
-  nummer: string;
-  preis: number | string;
-  sammelschein_positionen: DatenbankPosition[] | null;
-};
-
-type DatenbankAnnahmestelle = {
-  name: string;
-};
-
-type DatenbankLieferschein = {
-  id: number;
-  annahmestelle_id: number | null;
-  nummer: string;
-  status: string;
-  erstellt_am: string;
-  fertiggestellt_am: string | null;
-  gesamtbetrag: number | string;
-  gesamtteile: number;
-  einmalige_firma: string | null;
-  einmaliger_ansprechpartner: string | null;
-  einmalige_strasse: string | null;
-  einmalige_plz: string | null;
-  einmaliger_ort: string | null;
-  einmalige_telefon: string | null;
-  einmalige_email: string | null;
-  annahmestellen:
-    | DatenbankAnnahmestelle
-    | DatenbankAnnahmestelle[]
-    | null;
-  sammelscheine: DatenbankSammelschein[] | null;
-};
+import { pdfErstellen, pdfBereitstellen, type PdfLieferschein } from "../../../lib/lieferscheinPdf";
 
 function zahlUmwandeln(
   wert: number | string | null | undefined,
@@ -91,9 +49,7 @@ function datumFormatieren(datum: string) {
 
 function annahmestellenNameErmitteln(
   annahmestellen:
-    | DatenbankAnnahmestelle
-    | DatenbankAnnahmestelle[]
-    | null,
+    PdfLieferschein["annahmestellen"],
 ) {
   if (Array.isArray(annahmestellen)) {
     return (
@@ -126,7 +82,7 @@ export default function LieferscheinPdfPage() {
   const { aktuellerBenutzer } = useBenutzer();
 
   const [lieferschein, setLieferschein] =
-    useState<DatenbankLieferschein | null>(
+    useState<PdfLieferschein | null>(
       null,
     );
 
@@ -204,7 +160,7 @@ export default function LieferscheinPdfPage() {
         }
 
         const daten =
-          data as DatenbankLieferschein;
+          data as PdfLieferschein;
 
         if (
           aktuellerBenutzer?.rolle ===
@@ -299,111 +255,6 @@ export default function LieferscheinPdfPage() {
           .join(" "),
       ].filter(Boolean)
     : [];
-
-  function pdfErstellen(schein: DatenbankLieferschein) {
-    const pdf = new jsPDF({ format: "a4", compress: true });
-    const titel = `Lieferschein ${schein.nummer}`;
-    pdf.setProperties({ title: titel, creator: "Washly" });
-    pdf.setFontSize(19);
-    pdf.text("Washly", 14, 17);
-
-    const belegDaten = [
-      ["Belegnummer", schein.nummer],
-      ["Annahmestelle", annahmestellenNameErmitteln(schein.annahmestellen)],
-      ["Fertiggestellt", datumFormatieren(schein.fertiggestellt_am ?? schein.erstellt_am)],
-      ["Status", statusFormatieren(schein.status)],
-    ];
-
-    if (schein.einmalige_firma) {
-      belegDaten.push([
-        "Firma / Empfänger",
-        [
-          schein.einmalige_firma,
-          schein.einmaliger_ansprechpartner,
-          ...firmenAdresse,
-          schein.einmalige_telefon,
-          schein.einmalige_email,
-        ].filter(Boolean).join("\n"),
-      ]);
-    }
-
-    autoTable(pdf, {
-      startY: 23,
-      head: [["Lieferschein", ""]],
-      body: belegDaten,
-      styles: { overflow: "linebreak" },
-      columnStyles: { 0: { cellWidth: 42, fontStyle: "bold" } },
-    });
-
-    const geldImPdf = (betrag: number) =>
-      geldFormatieren(betrag).replace(/\s/g, " ");
-
-    const zeilen = sammelscheine.flatMap((sammelschein) => {
-      const positionen = sammelschein.sammelschein_positionen ?? [];
-      if (positionen.length === 0) {
-        return [[sammelschein.nummer, "Keine Positionen", "", "",
-          geldImPdf(zahlUmwandeln(sammelschein.preis))]];
-      }
-
-      return positionen.map((position, index) => {
-        const preis = position.einzelpreis === null
-          ? null
-          : zahlUmwandeln(position.einzelpreis);
-        const summe = preis !== null
-          ? geldImPdf(preis * position.menge)
-          : index === positionen.length - 1
-            ? geldImPdf(zahlUmwandeln(sammelschein.preis))
-            : "—";
-
-        return [
-          index === 0 ? sammelschein.nummer : "",
-          position.artikel,
-          String(position.menge),
-          preis === null ? "—" : geldImPdf(preis),
-          summe,
-        ];
-      });
-    });
-
-    autoTable(pdf, {
-      head: [["Sammelschein", "Artikel", "Menge", "Stückpreis", "Summe"]],
-      body: zeilen,
-      foot: [[
-        { content: `${sammelscheine.length} Sammelscheine · ${gesamtTeile} Teile`, colSpan: 3 },
-        "Gesamt",
-        geldImPdf(gesamtBetrag),
-      ]],
-      showFoot: "lastPage",
-      rowPageBreak: "avoid",
-      styles: { overflow: "linebreak" },
-      columnStyles: {
-        2: { halign: "right" },
-        3: { halign: "right" },
-        4: { halign: "right" },
-      },
-    });
-
-    const dateiname = titel.replace(/[<>:"/\\|?*]/g, "-") + ".pdf";
-    return new File([pdf.output("blob")], dateiname, { type: "application/pdf" });
-  }
-
-  function pdfBereitstellen(datei: File, herunterladen: boolean) {
-    const url = URL.createObjectURL(datei);
-    const link = document.createElement("a");
-    link.href = url;
-
-    if (herunterladen) {
-      link.download = datei.name;
-    } else {
-      link.target = "_blank";
-      link.rel = "noopener noreferrer";
-    }
-
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 120_000);
-  }
 
   async function pdfAktion(aktion: "oeffnen" | "teilen") {
     if (!lieferschein || laedt || fehler) return;

@@ -3,7 +3,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
-import DruckButton from "../../components/DruckButton";
+import { pdfErstellen, pdfBereitstellen, type PdfLieferschein } from "../../lib/lieferscheinPdf";
 import ZugriffsSchutz from "../../components/ZugriffsSchutz";
 import { useBenutzer } from "../../context/BenutzerContext";
 import LieferscheinStatistik from "../../components/LieferscheinStatistik";
@@ -16,6 +16,7 @@ type DatenbankPosition = {
   id: number;
   artikel: string;
   menge: number;
+  einzelpreis: number | string | null;
 };
 type DatenbankSammelschein = {
   id: number;
@@ -43,6 +44,13 @@ type DatenbankLieferschein = {
   fertiggestellt_am: string | null;
   gesamtbetrag: number | string;
   gesamtteile: number;
+  einmalige_firma: string | null;
+  einmaliger_ansprechpartner: string | null;
+  einmalige_strasse: string | null;
+  einmalige_plz: string | null;
+  einmaliger_ort: string | null;
+  einmalige_telefon: string | null;
+  einmalige_email: string | null;
   annahmestellen:
     | DatenbankAnnahmestelle
     | DatenbankAnnahmestelle[]
@@ -130,6 +138,8 @@ export default function LieferscheinDetailPage() {
   const params = useParams<{ nummer: string }>();
   const [lieferschein, setLieferschein] =
     useState<FertigerLieferschein | null>(null);
+  const [pdfDaten, setPdfDaten] = useState<PdfLieferschein | null>(null);
+  const [druckFehler, setDruckFehler] = useState(false);
   const [datenGeladen, setDatenGeladen] =
     useState(false);
   const [fehler, setFehler] = useState("");
@@ -157,6 +167,8 @@ export default function LieferscheinDetailPage() {
     let istAktiv = true;
     async function lieferscheinLaden() {
       setDatenGeladen(false);
+      setPdfDaten(null);
+      setDruckFehler(false);
       setFehler("");
       try {
         const gesuchteNummer = decodeURIComponent(
@@ -173,6 +185,13 @@ export default function LieferscheinDetailPage() {
             gesamtteile,
             erstellt_am,
             fertiggestellt_am,
+            einmalige_firma,
+            einmaliger_ansprechpartner,
+            einmalige_strasse,
+            einmalige_plz,
+            einmaliger_ort,
+            einmalige_telefon,
+            einmalige_email,
             annahmestellen (
               name
             ),
@@ -185,7 +204,8 @@ export default function LieferscheinDetailPage() {
               sammelschein_positionen (
                 id,
                 artikel,
-                menge
+                menge,
+                einzelpreis
               )
             )
           `)
@@ -242,6 +262,7 @@ export default function LieferscheinDetailPage() {
             datenbankLieferschein,
           );
         setLieferschein(geladenerLieferschein);
+        setPdfDaten(datenbankLieferschein);
         setSammelscheinBestaetigungen(
           Object.fromEntries(
             (datenbankLieferschein.sammelscheine ?? []).map(
@@ -515,6 +536,26 @@ export default function LieferscheinDetailPage() {
     }));
     setBestaetigungWirdGespeichert(null);
   }
+  function lieferscheinDrucken() {
+    if (!pdfDaten || !lieferschein || !datenGeladen || fehler) return;
+    setDruckFehler(false);
+
+    const istAppleMobilgeraet =
+      /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+      (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+
+    if (!istAppleMobilgeraet) {
+      window.print();
+      return;
+    }
+
+    try {
+      pdfBereitstellen(pdfErstellen(pdfDaten), false);
+    } catch {
+      setDruckFehler(true);
+    }
+  }
+
   const gesamtTeile =
     lieferschein?.sammelscheine.reduce(
       (summe, sammelschein) => {
@@ -670,7 +711,24 @@ export default function LieferscheinDetailPage() {
           lieferschein && (
             <>
               <div className="mb-6 flex flex-wrap gap-3 print:hidden">
-                <DruckButton />
+                <button
+                  type="button"
+                  onClick={lieferscheinDrucken}
+                  className="rounded-xl bg-blue-600 px-5 py-3 font-bold text-white transition hover:bg-blue-700"
+                >
+                  🖨️ Lieferschein drucken
+                </button>
+                <Link
+                  href={`/lieferschein/${encodeURIComponent(lieferschein.nummer)}/pdf`}
+                  className="rounded-xl border border-blue-200 bg-blue-50 px-5 py-3 font-bold text-blue-800"
+                >
+                  PDF-Ansicht
+                </Link>
+                {druckFehler && (
+                  <p role="status" className="w-full text-sm text-red-700">
+                    Die PDF konnte nicht geöffnet werden. Versuche es über „PDF-Ansicht“.
+                  </p>
+                )}
                 <Link
                   href="/lieferscheine"
                   className="rounded-xl border border-slate-300 bg-white px-5 py-3 font-bold text-slate-700"
